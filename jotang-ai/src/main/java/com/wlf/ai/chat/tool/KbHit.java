@@ -8,7 +8,7 @@ import java.util.Map;
 /** 一条知识库检索命中。 */
 public record KbHit(String title, String source, String text) {
 
-    static KbHit from(Document document) {
+    public static KbHit from(Document document) {
         Map<String, Object> metadata = document.getMetadata();
         return new KbHit(
                 stringValue(metadata.get(KbChunkFields.TITLE)),

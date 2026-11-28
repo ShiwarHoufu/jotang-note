@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""用 RAGAS 给 EvalRunner 导出的 run.jsonl 打分。"""
+"""用 RAGAS 给 EvalRunner 导出的单个策略结果打分。"""
 
+import argparse
 import json
 import os
 import sys
@@ -23,10 +24,19 @@ from ragas.metrics import (
 from ragas.run_config import RunConfig
 
 EVAL_DIR = Path(__file__).resolve().parent
-INPUT_PATH = EVAL_DIR / "out" / "run.jsonl"
-REPORT_PATH = EVAL_DIR / "out" / "report.csv"
-SUMMARY_PATH = EVAL_DIR / "out" / "summary.json"
 CACHE_DIR = EVAL_DIR / ".cache"
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="给一个策略的 run.jsonl 打分")
+    parser.add_argument(
+        "--input",
+        type=Path,
+        default=EVAL_DIR / "out" / "run.jsonl",
+        help="EvalRunner 导出的 run.jsonl",
+    )
+    parser.add_argument("--label", help="策略标签，默认取输入文件所在目录名")
+    return parser.parse_args()
 
 
 def require_env(name: str) -> str:
@@ -89,7 +99,10 @@ def build_embeddings() -> object:
 
 def main() -> None:
     load_dotenv(EVAL_DIR / ".env")
-    rows = load_rows(INPUT_PATH)
+    args = parse_args()
+    input_path: Path = args.input
+    label = args.label or input_path.parent.name
+    rows = load_rows(input_path)
 
     metrics = [
         Faithfulness(),
@@ -108,11 +121,15 @@ def main() -> None:
         show_progress=True,
     )
 
-    REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    frame = result.to_pandas()
-    frame.to_csv(REPORT_PATH, index=False, encoding="utf-8-sig")
+    result_dir = input_path.parent
+    result_dir.mkdir(parents=True, exist_ok=True)
+    report_path = result_dir / "report.csv"
+    summary_path = result_dir / "summary.json"
 
-    summary = {"samples": len(frame)}
+    frame = result.to_pandas()
+    frame.to_csv(report_path, index=False, encoding="utf-8-sig")
+
+    summary = {"label": label, "samples": len(frame)}
     for metric in metrics:
         if metric.name not in frame.columns:
             continue
@@ -120,11 +137,11 @@ def main() -> None:
         summary[metric.name] = round(float(scores.mean()), 4)
         summary[f"{metric.name}_failed"] = int(scores.isna().sum())
     summary["empty_context_samples"] = sum(1 for row in rows if not row["retrieved_contexts"])
-    SUMMARY_PATH.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
 
     print(json.dumps(summary, ensure_ascii=False, indent=2))
-    print(f"\n明细：{REPORT_PATH}")
-    print(f"汇总：{SUMMARY_PATH}")
+    print(f"\n明细：{report_path}")
+    print(f"汇总：{summary_path}")
 
 
 if __name__ == "__main__":

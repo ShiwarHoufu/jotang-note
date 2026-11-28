@@ -11,18 +11,21 @@ import com.wlf.ai.infrastructure.llm.LlmMessage;
 import com.wlf.ai.infrastructure.note.NoteGateway;
 import com.wlf.ai.infrastructure.quota.AiQuota;
 import com.wlf.ai.infrastructure.quota.FixedWindowRateLimiter;
-import com.wlf.ai.infrastructure.vectorstore.KbVectorStore;
+import com.wlf.ai.infrastructure.vectorstore.KbRetriever;
+import com.wlf.ai.infrastructure.vectorstore.KbRetrieverRegistry;
 import com.wlf.common.BusinessException;
 import com.wlf.common.ErrorCode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.prompt.ChatOptions;
+import org.springframework.ai.chat.prompt.PromptTemplate;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -37,23 +40,25 @@ public class ChatService {
     /** 送模型的上下文窗口：只保留最近这么多条消息 */
     private static final int CONTEXT_MESSAGES = 40;
 
+    private static final PromptTemplate AUGMENT_PROMPT = new PromptTemplate(RagPrompts.AUGMENT);
+
     private final LlmClient llmClient;
     /** 对话与摘要各算各的额度：两者代价差一个数量级，共用一个桶会互相挤占 */
     private final FixedWindowRateLimiter rateLimiter;
     private final NoteGateway noteGateway;
     private final ConversationStore conversationStore;
-    private final KbVectorStore kbVectorStore;
+    private final KbRetrieverRegistry retrievers;
 
     public ChatService(LlmClient llmClient,
                        FixedWindowRateLimiter rateLimiter,
                        NoteGateway noteGateway,
                        ConversationStore conversationStore,
-                       KbVectorStore kbVectorStore) {
+                       KbRetrieverRegistry retrievers) {
         this.llmClient = llmClient;
         this.rateLimiter = rateLimiter;
         this.noteGateway = noteGateway;
         this.conversationStore = conversationStore;
-        this.kbVectorStore = kbVectorStore;
+        this.retrievers = retrievers;
     }
 
     /** 一轮对话。留空 conversationId 即开新会话；带了 id 却查不到一律 40400。 */
@@ -80,7 +85,7 @@ public class ChatService {
         StringBuilder reply = new StringBuilder();
         Flux<ChatStreamEvent> body = Flux.defer(() ->
                         llmClient.streamChat(ChatPrompt.SYSTEM, contextWindow(history), message,
-                                new KbSearchTool(userId, kbVectorStore),
+                                new KbSearchTool(userId, retrievers.active()),
                                 new NoteSearchTool(userId, noteGateway),
                                 new NoteReadTool(userId, noteGateway, llmClient)))
                 .map(chunk -> {
@@ -101,14 +106,53 @@ public class ChatService {
     }
 
     /**
-     * 评测用一轮问答：空历史、不限流、不落库，只挂知识库工具。
-     * 返回回答与本轮命中的块。
+     * 评测用一轮问答：空历史、不限流、不落库。
+     * 显式传入检索策略与模式，便于一次进程内做对比。
      */
-    public EvalAnswer answerForEval(Long userId, String question) {
-        KbSearchTool kbSearchTool = new KbSearchTool(userId, kbVectorStore);
+    public EvalAnswer answerForEval(Long userId, String question, KbRetriever retriever, EvalMode mode) {
+        return switch (mode) {
+            case TOOL -> answerWithTool(userId, question, retriever);
+            case FORCED -> answerWithForcedContext(question, retriever);
+        };
+    }
+
+    /** 模型自主调用检索工具。 */
+    private EvalAnswer answerWithTool(Long userId, String question, KbRetriever retriever) {
+        KbSearchTool kbSearchTool = new KbSearchTool(userId, retriever);
         String answer = llmClient.chat(ChatPrompt.SYSTEM, List.of(), question,
                 ChatOptions.builder().temperature(0.0).build(), kbSearchTool).strip();
         return new EvalAnswer(answer, kbSearchTool.retrievedHits());
+    }
+
+    /** 固定检索一次，把原始 topK 按顺序拼进用户消息。 */
+    private EvalAnswer answerWithForcedContext(String question, KbRetriever retriever) {
+        List<KbHit> contexts = retriever.retrieve(question).stream().map(KbHit::from).toList();
+        Map<String, Object> variables = Map.of(
+                "context", formatContexts(contexts),
+                "query", question);
+        String answer = llmClient.chat(ChatPrompt.SYSTEM, List.of(), AUGMENT_PROMPT.render(variables),
+                ChatOptions.builder().temperature(0.0).build()).strip();
+        return new EvalAnswer(answer, contexts);
+    }
+
+    /** 上下文带序号、标题与来源，便于模型引用；没有命中时明确告知。 */
+    private static String formatContexts(List<KbHit> contexts) {
+        if (contexts.isEmpty()) {
+            return "（知识库没有检索到相关内容）";
+        }
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < contexts.size(); i++) {
+            KbHit hit = contexts.get(i);
+            text.append('[').append(i + 1).append("] ");
+            if (!hit.title().isEmpty()) {
+                text.append('《').append(hit.title()).append('》');
+            }
+            if (!hit.source().isEmpty()) {
+                text.append(" 来源：").append(hit.source());
+            }
+            text.append('\n').append(hit.text()).append("\n\n");
+        }
+        return text.toString().strip();
     }
 
     /** 该用户最近一次会话及其历史；刷新页面后前端靠它接回上一段对话。 */
@@ -133,7 +177,7 @@ public class ChatService {
     private String ask(Long userId, List<LlmMessage> history, String message) {
         try {
             return llmClient.chat(ChatPrompt.SYSTEM, contextWindow(history), message,
-                    new KbSearchTool(userId, kbVectorStore),
+                    new KbSearchTool(userId, retrievers.active()),
                     new NoteSearchTool(userId, noteGateway),
                     new NoteReadTool(userId, noteGateway, llmClient)
             ).strip();
