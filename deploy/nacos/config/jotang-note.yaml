@@ -57,3 +57,15 @@ jotang:
   uploader:
     cache:
       ttl: 10m
+  # 文件上传幂等
+  upload:
+    idempotency:
+      # PROCESSING 超过该时长视为持有者失联，可被新的请求接管
+      lease: 10m
+      # 记录保留窗口，也是重试可重放的窗口
+      retention: 24h
+      cleanup:
+        enabled: true
+        initial-delay: 10m
+        fixed-delay: 1h
+        batch-size: 200

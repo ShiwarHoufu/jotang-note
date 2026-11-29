@@ -16,6 +16,7 @@ import com.wlf.note.domain.note.NoteFile;
 import com.wlf.note.domain.note.NoteFilePolicy;
 import com.wlf.note.domain.note.NoteRepository;
 import com.wlf.note.domain.note.NoteStatus;
+import com.wlf.note.domain.note.UploadClaim;
 import com.wlf.note.domain.note.model.ContentType;
 import com.wlf.note.domain.note.model.CourseId;
 import com.wlf.note.domain.note.model.FileSize;
@@ -50,6 +51,7 @@ public class NoteCommandService {
     private final NoteFilePolicy filePolicy;
     private final StorageService storageService;
     private final OrphanObjectPublisher orphanObjectPublisher;
+    private final UploadIdempotencyService uploadIdempotencyService;
     private final TransactionTemplate transactionTemplate;
 
     public NoteCommandService(NoteRepository noteRepository,
@@ -59,6 +61,7 @@ public class NoteCommandService {
                               NoteFilePolicy filePolicy,
                               StorageService storageService,
                               OrphanObjectPublisher orphanObjectPublisher,
+                              UploadIdempotencyService uploadIdempotencyService,
                               PlatformTransactionManager transactionManager) {
         this.noteRepository = noteRepository;
         this.noteDetailCache = noteDetailCache;
@@ -67,24 +70,45 @@ public class NoteCommandService {
         this.filePolicy = filePolicy;
         this.storageService = storageService;
         this.orphanObjectPublisher = orphanObjectPublisher;
+        this.uploadIdempotencyService = uploadIdempotencyService;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
-    /** 上传：校验 → 解析标签 → 传 OSS → 事务落库；失败补偿对象。 */
+    /** 上传：认领幂等键 → 校验 → 解析标签 → 传 OSS → 事务落库并完成认领；失败补偿对象并释放认领。 */
     public NoteCreatedResult upload(UploadNoteCommand command) {
-        requireCourse(command.courseId());
-        List<Long> tagIds = tagService.resolveIds(command.tags());
+        UploadClaim claim = uploadIdempotencyService.claim(command.uploaderId(), command.requestKey());
+        if (claim.isSucceeded()) {
+            return new NoteCreatedResult(claim.noteId(), true);
+        }
+        if (claim.isInProgress()) {
+            throw new BusinessException(ErrorCode.UPLOAD_IN_PROGRESS);
+        }
 
-        FileDecision decision = inspect(command.file(), command.uploaderId());
-        StoredObject stored = store(command.file(), decision, command.uploaderId());
-
+        StoredObject stored = null;
         try {
-            NoteCreatedResult created = transactionTemplate.execute(
-                    status -> insertNote(command, decision, stored, tagIds));
+            requireCourse(command.courseId());
+            List<Long> tagIds = tagService.resolveIds(command.tags());
+
+            FileDecision decision = inspect(command.file(), command.uploaderId());
+            stored = store(command.file(), decision, command.uploaderId());
+            StoredObject storedObject = stored;
+
+            NoteCreatedResult created = transactionTemplate.execute(status -> {
+                NoteCreatedResult result = insertNote(command, decision, storedObject, tagIds);
+                if (!uploadIdempotencyService.complete(
+                        command.uploaderId(), command.requestKey(), claim.token(), result.id())) {
+                    throw new BusinessException(ErrorCode.UPLOAD_IN_PROGRESS);
+                }
+                return result;
+            });
             evictMeta(created.id());
             return created;
         } catch (RuntimeException e) {
-            purgeQuietly(stored.key());
+            if (stored != null) {
+                purgeQuietly(stored.key());
+            }
+            uploadIdempotencyService.releaseQuietly(
+                    command.uploaderId(), command.requestKey(), claim.token());
             throw e;
         }
     }
@@ -164,7 +188,7 @@ public class NoteCommandService {
                 noteFile,
                 Set.copyOf(tagIds));
         noteRepository.insert(note);
-        return new NoteCreatedResult(note.id());
+        return new NoteCreatedResult(note.id(), false);
     }
 
     private FileDecision inspect(UploadedFile file, Long uploaderId) {

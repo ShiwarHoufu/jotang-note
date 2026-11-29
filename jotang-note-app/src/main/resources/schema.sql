@@ -53,6 +53,20 @@ CREATE TABLE IF NOT EXISTS `note_file` (
   CONSTRAINT `fk_file_note` FOREIGN KEY (`note_id`) REFERENCES `note`(`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- 上传幂等记录：一次逻辑上传一行，主键 (uploader_id, request_key)
+-- PROCESSING 超过租约可被接管；SUCCEEDED 保留到 retention 后由定时任务清理
+CREATE TABLE IF NOT EXISTS `note_upload_idempotency` (
+  `uploader_id`  BIGINT UNSIGNED NOT NULL,
+  `request_key`  CHAR(36)        NOT NULL COMMENT '客户端 UUID，小写',
+  `status`       VARCHAR(16)     NOT NULL COMMENT 'PROCESSING / SUCCEEDED',
+  `claim_token`  CHAR(36)        NOT NULL COMMENT '当前持有者令牌，防过期持有者误写',
+  `note_id`      BIGINT UNSIGNED NULL     COMMENT 'SUCCEEDED 时写入',
+  `created_at`   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '认领/完成时显式更新，供租约与清理使用',
+  PRIMARY KEY (`uploader_id`, `request_key`),
+  KEY `idx_updated` (`updated_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- 标签
 CREATE TABLE IF NOT EXISTS `tag` (
   `id`   BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,

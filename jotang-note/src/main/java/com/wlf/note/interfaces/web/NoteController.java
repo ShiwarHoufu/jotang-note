@@ -7,6 +7,7 @@ import com.wlf.note.application.command.DeleteNoteCommand;
 import com.wlf.note.application.query.MyNoteListQuery;
 import com.wlf.note.application.query.NoteListQuery;
 import com.wlf.note.application.result.MyNoteItemResult;
+import com.wlf.note.application.result.NoteCreatedResult;
 import com.wlf.note.application.result.NoteListItemResult;
 import com.wlf.note.application.result.PageResult;
 import com.wlf.note.application.result.RawContentResult;
@@ -34,6 +35,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.nio.charset.StandardCharsets;
@@ -54,11 +56,19 @@ public class NoteController {
         this.noteAssembler = noteAssembler;
     }
 
+    /** 必带 {@code Idempotency-Key}；required=false 是为了让缺失头走 40001，而不是兜底的 50000。 */
     @PostMapping("/api/notes")
-    public ApiResponse<NoteCreatedResponse> upload(@AuthenticationPrincipal AuthenticatedUser user,
-                                                   @Valid @ModelAttribute NoteUploadRequest request) {
-        return ApiResponse.ok(noteAssembler.toResponse(
-                noteCommandService.upload(noteAssembler.toCommand(user.userId(), request))));
+    public ResponseEntity<ApiResponse<NoteCreatedResponse>> upload(
+            @AuthenticationPrincipal AuthenticatedUser user,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @Valid @ModelAttribute NoteUploadRequest request) {
+        NoteCreatedResult result = noteCommandService.upload(
+                noteAssembler.toCommand(user.userId(), request, idempotencyKey));
+        ResponseEntity.BodyBuilder response = ResponseEntity.ok();
+        if (result.replayed()) {
+            response.header("Idempotent-Replay", "true");
+        }
+        return response.body(ApiResponse.ok(noteAssembler.toResponse(result)));
     }
 
     @GetMapping("/api/notes/{id}")

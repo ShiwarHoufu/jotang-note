@@ -2,11 +2,11 @@
 import type { FormInstance, FormRules } from 'element-plus'
 import { ElMessage } from 'element-plus'
 import { Document, UploadFilled } from '@element-plus/icons-vue'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { aiApi } from '@/api/ai'
-import { ApiError } from '@/api/http'
+import { ApiError, NETWORK_ERROR } from '@/api/http'
 import { notesApi } from '@/api/notes'
 import { ErrorCode, type FieldViolation } from '@/api/types'
 import { useCatalogStore } from '@/stores/catalog'
@@ -32,6 +32,21 @@ const file = ref<File | null>(null)
 const loading = ref(false)
 const summarizing = ref(false)
 const fieldErrors = ref<Record<string, string>>({})
+
+/** 一次逻辑上传一个键；表单变了就换，网络类失败保留原键给重试用 */
+const idempotencyKey = ref('')
+/** 上传进行中改了表单：请求结束后必须换键，否则重试会重放旧载荷 */
+const changedWhileUploading = ref(false)
+watch(file, onFormEdited)
+watch(form, onFormEdited, { deep: true })
+
+function onFormEdited() {
+  if (loading.value) {
+    changedWhileUploading.value = true
+  } else {
+    idempotencyKey.value = ''
+  }
+}
 
 const rules: FormRules = {
   title: [
@@ -96,6 +111,8 @@ async function submit() {
     return
   }
   loading.value = true
+  const key = idempotencyKey.value || crypto.randomUUID()
+  idempotencyKey.value = key
   try {
     const res = await notesApi.upload({
       title: form.value.title,
@@ -104,14 +121,30 @@ async function submit() {
       courseId: form.value.courseId!,
       tags: form.value.tags,
       file: file.value,
-    })
+    }, key)
+    idempotencyKey.value = ''
     ElMessage.success('上传成功')
     router.push({ name: 'note-detail', params: { id: res.id } })
   } catch (error) {
+    if (!shouldReuseKey(error)) {
+      idempotencyKey.value = ''
+    }
     applyFieldErrors(error)
   } finally {
     loading.value = false
+    if (changedWhileUploading.value) {
+      changedWhileUploading.value = false
+      idempotencyKey.value = ''
+    }
   }
+}
+
+/** 网络失败、服务端 5xx、同键处理中都用原键重试；其余业务失败说明这次尝试已作废 */
+function shouldReuseKey(error: unknown): boolean {
+  return error instanceof ApiError
+    && (error.code === NETWORK_ERROR
+      || error.code === ErrorCode.UPLOAD_IN_PROGRESS
+      || error.code === ErrorCode.SERVER_ERROR)
 }
 
 function applyFieldErrors(error: unknown) {
