@@ -41,7 +41,7 @@ public interface NoteMapper extends BaseMapper<NotePO> {
      * {@code sort} 传排序白名单的 {@code name()}，避免 SQL 里拼接 {@code ${}}。
      *
      * @param tagId   按标签筛选；等值 JOIN 至多匹配一行，不会让分页行数翻倍
-     * @param keyword 已由查询服务转义过的 LIKE 模式
+     * @param keyword 已由仓储转义过的 LIKE 模式
      */
     IPage<NoteListSnapshot> selectListPage(IPage<NoteListSnapshot> page,
                                            @Param("status") String status,
@@ -64,7 +64,7 @@ public interface NoteMapper extends BaseMapper<NotePO> {
     /**
      * 管理员「已下架笔记」的一页。
      *
-     * @param keyword 已由查询服务转义过的 LIKE 模式
+     * @param keyword 已由仓储转义过的 LIKE 模式
      */
     IPage<AdminNoteSnapshot> selectOfflinePage(IPage<AdminNoteSnapshot> page,
                                                @Param("status") String status,

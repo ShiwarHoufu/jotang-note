@@ -3,6 +3,7 @@ package com.wlf.note.application.service;
 import com.wlf.common.BusinessException;
 import com.wlf.common.ErrorCode;
 import com.wlf.common.Paging;
+import com.wlf.note.application.policy.NoteDetailLoader;
 import com.wlf.note.application.query.AdminNoteListQuery;
 import com.wlf.note.application.query.MyNoteListQuery;
 import com.wlf.note.application.query.NoteListQuery;
@@ -20,7 +21,6 @@ import com.wlf.note.application.result.RawContentResult;
 import com.wlf.note.application.result.TagResult;
 import com.wlf.note.application.result.UploaderResult;
 import com.wlf.note.domain.note.NoteAccessPolicy;
-import com.wlf.note.domain.note.NoteDetailCache;
 import com.wlf.note.domain.note.NoteQueryRepository;
 import com.wlf.note.domain.note.NoteStatus;
 import com.wlf.note.domain.note.PreviewMode;
@@ -51,27 +51,24 @@ import java.util.stream.Collectors;
 @Service
 public class NoteQueryService {
 
-    private static final Duration DETAIL_CACHE_TTL = Duration.ofMinutes(10);
-    private static final NoteDetailView ABSENT = new NoteDetailView(null, List.of());
-    private static final Duration ABSENT_CACHE_TTL = Duration.ofMinutes(1);
     private static final int MAX_TITLE_SEARCH_LIMIT = 20;
     private static final Duration PREVIEW_URL_TTL = Duration.ofMinutes(5);
 
     private final NoteQueryRepository noteQueryRepository;
-    private final NoteDetailCache noteDetailCache;
+    private final NoteDetailLoader noteDetailLoader;
     private final ViewCountService viewCountService;
     private final FavoriteService favoriteService;
     private final UploaderProfileReader uploaderProfileReader;
     private final StorageService storageService;
 
     public NoteQueryService(NoteQueryRepository noteQueryRepository,
-                            NoteDetailCache noteDetailCache,
+                            NoteDetailLoader noteDetailLoader,
                             ViewCountService viewCountService,
                             FavoriteService favoriteService,
                             UploaderProfileReader uploaderProfileReader,
                             StorageService storageService) {
         this.noteQueryRepository = noteQueryRepository;
-        this.noteDetailCache = noteDetailCache;
+        this.noteDetailLoader = noteDetailLoader;
         this.viewCountService = viewCountService;
         this.favoriteService = favoriteService;
         this.uploaderProfileReader = uploaderProfileReader;
@@ -79,7 +76,7 @@ public class NoteQueryService {
     }
 
     public NoteDetailResult detail(Long noteId, Long viewerId, boolean viewerIsAdmin) {
-        NoteDetailView view = loadMeta(noteId);
+        NoteDetailView view = noteDetailLoader.load(noteId);
         if (view == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
@@ -113,7 +110,7 @@ public class NoteQueryService {
                 query.size(),
                 query.courseId(),
                 query.tagId(),
-                escapeLikeKeyword(query.keyword()),
+                query.keyword(),
                 query.sort());
         PageSlice<NoteListSnapshot> result = noteQueryRepository.findPage(criteria);
 
@@ -141,7 +138,7 @@ public class NoteQueryService {
         Paging.requireShallow(query.page(), query.size());
 
         PageSlice<AdminNoteSnapshot> result = noteQueryRepository.findOfflinePage(
-                query.page(), query.size(), escapeLikeKeyword(query.keyword()));
+                query.page(), query.size(), query.keyword());
 
         return new PageResult<>(
                 assembleOffline(result.items()),
@@ -228,35 +225,6 @@ public class NoteQueryService {
                 row.size(),
                 row.contentType(),
                 PreviewMode.of(row.contentType()));
-    }
-
-    private NoteDetailView loadMeta(Long noteId) {
-        NoteDetailView cached = null;
-        try {
-            cached = noteDetailCache.get(noteId);
-        } catch (RuntimeException e) {
-            log.warn("读笔记详情缓存失败，降级直查库 noteId={}", noteId, e);
-        }
-        if (cached != null) {
-            return cached.detail() == null ? null : cached;
-        }
-
-        NoteDetailSnapshot row = noteQueryRepository.findDetail(noteId).orElse(null);
-        if (row == null) {
-            cacheQuietly(noteId, ABSENT, ABSENT_CACHE_TTL);
-            return null;
-        }
-        NoteDetailView loaded = new NoteDetailView(row, noteQueryRepository.findTags(noteId));
-        cacheQuietly(noteId, loaded, DETAIL_CACHE_TTL);
-        return loaded;
-    }
-
-    private void cacheQuietly(Long noteId, NoteDetailView view, Duration ttl) {
-        try {
-            noteDetailCache.put(noteId, view, ttl);
-        } catch (RuntimeException e) {
-            log.warn("回填笔记详情缓存失败，不影响本次请求 noteId={}", noteId, e);
-        }
     }
 
     private List<NoteListItemResult> assemble(List<NoteListSnapshot> rows, Long viewerId) {
@@ -354,16 +322,5 @@ public class NoteQueryService {
 
     private static NoteFileResult toFileResult(NoteFileOwnershipSnapshot row) {
         return new NoteFileResult(row.storageKey(), row.size(), row.contentType());
-    }
-
-    private static String escapeLikeKeyword(String keyword) {
-        if (keyword == null) {
-            return null;
-        }
-        String trimmed = keyword.strip();
-        if (trimmed.isEmpty()) {
-            return null;
-        }
-        return trimmed.replace("/", "//").replace("%", "/%").replace("_", "/_");
     }
 }
