@@ -166,4 +166,22 @@ class NoteValueObjectsTest {
             assertServerError(() -> new ContentType("application/pdf"));
         }
     }
+
+    @Nested
+    class UploadRequestKeyTest {
+
+        @Test
+        void trimsAndNormalizesCase() {
+            assertThat(new UploadRequestKey(" 123E4567-E89B-12D3-A456-426614174000 ").value())
+                    .isEqualTo("123e4567-e89b-12d3-a456-426614174000");
+        }
+
+        @Test
+        void rejectsMissingOrMalformed() {
+            assertInvalidField(() -> new UploadRequestKey(null), "Idempotency-Key");
+            assertInvalidField(() -> new UploadRequestKey("   "), "Idempotency-Key");
+            assertInvalidField(() -> new UploadRequestKey("1-1-1-1-1"), "Idempotency-Key");
+            assertInvalidField(() -> new UploadRequestKey("not-a-uuid"), "Idempotency-Key");
+        }
+    }
 }

@@ -33,6 +33,8 @@ public enum ErrorCode {
 
     KB_REBUILD_RUNNING(40904, "知识库正在重建，请稍后再试", HttpStatus.CONFLICT),
 
+    UPLOAD_IN_PROGRESS(40905, "该操作正在处理中，请稍候", HttpStatus.CONFLICT),
+
     FILE_INVALID(42200, "文件类型或大小不合法", HttpStatus.UNPROCESSABLE_ENTITY),
 
     ACCOUNT_LOCKED(42300, "账号已锁定", HttpStatus.LOCKED),

@@ -15,6 +15,7 @@ import com.wlf.note.application.result.PreviewUrlResult;
 import com.wlf.note.application.result.TagResult;
 import com.wlf.note.application.result.UploaderResult;
 import com.wlf.note.domain.note.NoteSort;
+import com.wlf.note.domain.note.model.UploadRequestKey;
 import com.wlf.note.interfaces.web.dto.AdminNoteItemResponse;
 import com.wlf.note.interfaces.web.dto.AdminNoteListRequest;
 import com.wlf.note.interfaces.web.dto.CourseResponse;
@@ -37,8 +38,9 @@ import java.util.List;
 @Component
 public class NoteAssembler {
 
-    public UploadNoteCommand toCommand(Long uploaderId, NoteUploadRequest request) {
-        return new UploadNoteCommand(uploaderId, new MultipartUploadedFile(request.getFile()),
+    public UploadNoteCommand toCommand(Long uploaderId, NoteUploadRequest request, String idempotencyKey) {
+        return new UploadNoteCommand(uploaderId, new UploadRequestKey(idempotencyKey),
+                new MultipartUploadedFile(request.getFile()),
                 request.getTitle(), request.getSummary(), request.getTeacher(),
                 request.getCourseId(), request.getTags());
     }

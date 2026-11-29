@@ -45,8 +45,8 @@ export const notesApi = {
 
   detail: (id: number) => api.get<NoteDetail>(`/notes/${id}`),
 
-  /** multipart 表单：文件 + 元数据（§6.1） */
-  upload: (payload: NoteUploadPayload) => {
+  /** multipart 表单：文件 + 元数据（§6.1）。idempotencyKey 重试时必须复用 */
+  upload: (payload: NoteUploadPayload, idempotencyKey: string) => {
     const form = new FormData()
     form.append('file', payload.file)
     form.append('title', payload.title)
@@ -60,7 +60,9 @@ export const notesApi = {
     for (const tag of payload.tags ?? []) {
       form.append('tags', tag)
     }
-    return api.post<{ id: number }>('/notes', form)
+    return api.post<{ id: number }>('/notes', form, {
+      headers: { 'Idempotency-Key': idempotencyKey },
+    })
   },
 
   /** JSON 全量替换（§5.4）：没传的元数据字段等于清空 */
