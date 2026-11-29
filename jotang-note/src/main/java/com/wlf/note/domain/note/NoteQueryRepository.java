@@ -24,10 +24,12 @@ public interface NoteQueryRepository {
 
     List<NoteTagRefSnapshot> findTagsByNoteIds(Collection<Long> noteIds);
 
+    /** {@code criteria.keyword} 为原始关键词，LIKE 转义由实现负责。 */
     PageSlice<NoteListSnapshot> findPage(NoteListCriteria criteria);
 
     PageSlice<MyNoteSnapshot> findMine(Long uploaderId, int page, int size);
 
+    /** {@code keyword} 为原始关键词，LIKE 转义由实现负责。 */
     PageSlice<AdminNoteSnapshot> findOfflinePage(int page, int size, String keyword);
 
     Optional<NoteFileOwnershipSnapshot> findFileOwnership(Long noteId);

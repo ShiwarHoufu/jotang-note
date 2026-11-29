@@ -64,7 +64,7 @@ public class NoteQueryRepositoryImpl implements NoteQueryRepository {
                 criteria.sort().name(),
                 criteria.courseId(),
                 criteria.tagId(),
-                criteria.keyword());
+                escapeLikeKeyword(criteria.keyword()));
         return new PageSlice<>(result.getRecords(), result.getTotal());
     }
 
@@ -78,7 +78,7 @@ public class NoteQueryRepositoryImpl implements NoteQueryRepository {
     @Override
     public PageSlice<AdminNoteSnapshot> findOfflinePage(int page, int size, String keyword) {
         IPage<AdminNoteSnapshot> result = noteMapper.selectOfflinePage(
-                new Page<>(page, size), NoteStatus.OFFLINE.name(), keyword);
+                new Page<>(page, size), NoteStatus.OFFLINE.name(), escapeLikeKeyword(keyword));
         return new PageSlice<>(result.getRecords(), result.getTotal());
     }
 
@@ -103,5 +103,17 @@ public class NoteQueryRepositoryImpl implements NoteQueryRepository {
                 .stream()
                 .map(po -> new NoteSearchSnapshot(po.getId(), po.getTitle(), po.getTeacher(), po.getSummary()))
                 .toList();
+    }
+
+    /** 转义符 {@code /} 必须与 mapper 里的 {@code ESCAPE '/'} 一致。 */
+    private static String escapeLikeKeyword(String keyword) {
+        if (keyword == null) {
+            return null;
+        }
+        String trimmed = keyword.strip();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        return trimmed.replace("/", "//").replace("%", "/%").replace("_", "/_");
     }
 }
