@@ -2,6 +2,9 @@ package com.wlf.ai.eval;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.wlf.ai.chat.ChatService;
+import com.wlf.ai.chat.EvalMode;
+import com.wlf.ai.infrastructure.vectorstore.KbRetriever;
+import com.wlf.ai.infrastructure.vectorstore.KbRetrieverRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
@@ -19,9 +22,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
-/** 评测数据导出：用真实链路逐题作答，产出 RAGAS 输入 JSONL。 */
+/** 评测数据导出：按检索策略逐题作答，产出 RAGAS 输入 JSONL。 */
 @Slf4j
 @Component
 @Profile("eval")
@@ -31,33 +36,69 @@ public class EvalRunner implements ApplicationRunner {
     private static final Long EVAL_USER_ID = 0L;
 
     private final ChatService chatService;
+    private final KbRetrieverRegistry retrievers;
     private final ObjectMapper objectMapper;
     private final ConfigurableApplicationContext context;
     private final Path questionsPath;
-    private final Path outputPath;
+    private final Path outputDir;
+    /** 留空表示跑全部已注册策略 */
+    private final List<String> strategyNames;
+    private final List<EvalMode> modes;
 
     public EvalRunner(ChatService chatService,
+                      KbRetrieverRegistry retrievers,
                       ObjectMapper objectMapper,
                       ConfigurableApplicationContext context,
                       @Value("${jotang.ai.eval.questions:../eval/questions.jsonl}") String questionsPath,
-                      @Value("${jotang.ai.eval.output:../eval/out/run.jsonl}") String outputPath) {
+                      @Value("${jotang.ai.eval.output-dir:../eval/out}") String outputDir,
+                      @Value("${jotang.ai.eval.strategies:}") String strategies,
+                      @Value("${jotang.ai.eval.modes:forced}") String modes) {
         this.chatService = chatService;
+        this.retrievers = retrievers;
         this.objectMapper = objectMapper;
         this.context = context;
         Path questions = Path.of(questionsPath);
         Path base = baseDirOf(questions);
         this.questionsPath = base.resolve(questions).normalize();
-        this.outputPath = base.resolve(Path.of(outputPath)).normalize();
+        this.outputDir = base.resolve(Path.of(outputDir)).normalize();
+        this.strategyNames = strategies.isBlank()
+                ? List.of()
+                : Arrays.stream(strategies.split(","))
+                        .map(String::strip)
+                        .filter(name -> !name.isEmpty())
+                        .distinct()
+                        .toList();
+        this.modes = parseModes(modes);
     }
 
     @Override
     public void run(ApplicationArguments args) throws IOException {
-        log.info("评测输入 {}，输出 {}", questionsPath, outputPath);
         List<EvalQuestion> questions = readQuestions();
-        Path parent = outputPath.toAbsolutePath().getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
+        List<KbRetriever> selected = strategyNames.isEmpty()
+                ? retrievers.all()
+                : strategyNames.stream().map(retrievers::byName).toList();
+        log.info("评测输入 {}，模式 {}，策略 {}，输出目录 {}",
+                questionsPath,
+                modes,
+                selected.stream().map(KbRetriever::name).toList(),
+                outputDir.toAbsolutePath());
+
+        int failed = 0;
+        for (EvalMode mode : modes) {
+            for (KbRetriever retriever : selected) {
+                failed += runCase(mode, retriever, questions);
+            }
         }
+
+        int exitCode = failed == 0 ? 0 : 1;
+        System.exit(SpringApplication.exit(context, () -> exitCode));
+    }
+
+    /** 单个（模式, 策略）组合逐题作答；结果写到 {@code <输出目录>/<模式>-<策略>/run.jsonl}。 */
+    private int runCase(EvalMode mode, KbRetriever retriever, List<EvalQuestion> questions) throws IOException {
+        String label = labelOf(mode, retriever);
+        Path outputPath = outputDir.resolve(label).resolve("run.jsonl");
+        Files.createDirectories(outputPath.getParent());
 
         int succeeded = 0;
         int failed = 0;
@@ -65,7 +106,8 @@ public class EvalRunner implements ApplicationRunner {
             for (int i = 0; i < questions.size(); i++) {
                 EvalQuestion question = questions.get(i);
                 try {
-                    ChatService.EvalAnswer answer = chatService.answerForEval(EVAL_USER_ID, question.question());
+                    ChatService.EvalAnswer answer =
+                            chatService.answerForEval(EVAL_USER_ID, question.question(), retriever, mode);
                     writer.write(objectMapper.writeValueAsString(new RagasRow(
                             question.question(),
                             answer.contexts().stream().map(hit -> hit.text()).toList(),
@@ -73,18 +115,41 @@ public class EvalRunner implements ApplicationRunner {
                             question.reference())));
                     writer.newLine();
                     succeeded++;
-                    log.info("评测进度 {}/{}：{}", i + 1, questions.size(), question.id());
+                    log.info("{} 进度 {}/{}：{}", label, i + 1, questions.size(), question.id());
                 } catch (RuntimeException e) {
                     failed++;
-                    log.error("评测失败：id={}，question=[{}]", question.id(), question.question(), e);
+                    log.error("{} 评测失败：id={}，question=[{}]", label, question.id(), question.question(), e);
                 }
             }
         }
 
-        log.info("评测导出完成：共 {} 题，成功 {}，失败 {}；输出 {}",
-                questions.size(), succeeded, failed, outputPath.toAbsolutePath());
-        int exitCode = failed == 0 ? 0 : 1;
-        System.exit(SpringApplication.exit(context, () -> exitCode));
+        log.info("{} 完成：共 {} 题，成功 {}，失败 {}；输出 {}",
+                label, questions.size(), succeeded, failed, outputPath.toAbsolutePath());
+        return failed;
+    }
+
+    private static List<EvalMode> parseModes(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of(EvalMode.FORCED);
+        }
+        return Arrays.stream(raw.split(","))
+                .map(String::strip)
+                .filter(name -> !name.isEmpty())
+                .map(EvalRunner::parseMode)
+                .distinct()
+                .toList();
+    }
+
+    private static EvalMode parseMode(String name) {
+        try {
+            return EvalMode.valueOf(name.toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("未知评测模式 " + name + "，可选 FORCED、TOOL", e);
+        }
+    }
+
+    private static String labelOf(EvalMode mode, KbRetriever retriever) {
+        return mode.name().toLowerCase(Locale.ROOT) + "-" + retriever.name();
     }
 
     /** 相对路径在 IDEA 工作目录、模块目录、仓库根下都可能成立，用 questions.jsonl 实际存在与否来判定。 */

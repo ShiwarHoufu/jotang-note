@@ -42,8 +42,10 @@ import java.util.stream.Collectors;
 @Service
 public class KbIngestionService {
 
-    /** 目标块大小（token）。中文约 400~600 字，适合作为一条检索结果 */
+    /** 目标块大小（token）。中文约 400~600 字 */
     private static final int CHUNK_SIZE = 600;
+    /** 相邻块重叠的 token 数 */
+    private static final int CHUNK_OVERLAP = 100;
     /** 按标点回退时，块短于这个字符数就不回退，避免切出碎块 */
     private static final int MIN_CHUNK_SIZE_CHARS = 200;
     /** 短于这个长度的块直接丢弃 */
@@ -56,7 +58,7 @@ public class KbIngestionService {
      * 改标点表或 keepSeparator 这类非数字选项要手动 force，不在快照里。
      */
     private static final String CHUNK_CONFIG =
-            CHUNK_SIZE + "x" + MIN_CHUNK_SIZE_CHARS + "x" + MIN_CHUNK_LENGTH_TO_EMBED + "x" + MAX_NUM_CHUNKS;
+            CHUNK_SIZE + "x" + CHUNK_OVERLAP + "x" + MIN_CHUNK_SIZE_CHARS + "x" + MIN_CHUNK_LENGTH_TO_EMBED + "x" + MAX_NUM_CHUNKS;
 
     /** 英文标点之外补上中文句读，切分点更自然 */
     private static final List<Character> PUNCTUATION =
@@ -64,6 +66,7 @@ public class KbIngestionService {
 
     private final TokenTextSplitter splitter = TokenTextSplitter.builder()
             .withChunkSize(CHUNK_SIZE)
+            .withChunkOverlap(CHUNK_OVERLAP)
             .withMinChunkSizeChars(MIN_CHUNK_SIZE_CHARS)
             .withMinChunkLengthToEmbed(MIN_CHUNK_LENGTH_TO_EMBED)
             .withMaxNumChunks(MAX_NUM_CHUNKS)

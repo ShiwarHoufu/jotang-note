@@ -13,4 +13,15 @@ jotang:
     eval:
       # 相对路径按进程工作目录解析；从 jotang-ai-app 启动时即仓库根下的 eval/
       questions: ../eval/questions.jsonl
-      output: ../eval/out/run.jsonl
+      # 每个（模式, 策略）写到 <output-dir>/<模式>-<策略名>/run.jsonl
+      output-dir: ../eval/out
+      # 留空跑全部已注册策略；逗号分隔可只跑其中几个
+      strategies: ${JOTANG_EVAL_STRATEGIES:}
+      # forced：直接用问题检索一次；tool：模型自主调用检索工具
+      modes: ${JOTANG_EVAL_MODES:forced}
+    rag:
+      rerank:
+        base-url: ${JOTANG_RERANK_BASE_URL:https://api.siliconflow.cn/v1}
+        # 默认复用硅基流动 embedding 的 key；需要单独限权时设 JOTANG_RERANK_API_KEY
+        api-key: ${JOTANG_RERANK_API_KEY:${JOTANG_EMBEDDING_API_KEY:}}
+        model: ${JOTANG_RERANK_MODEL:BAAI/bge-reranker-v2-m3}

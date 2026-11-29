@@ -66,3 +66,8 @@ jotang:
     kb:
       # 相对路径按进程工作目录解析；从 jotang-ai-app 启动时即 jotang-ai-app/data/kb
       dir: ${JOTANG_AI_KB_DIR:./data/kb}
+    rag:
+      # 检索策略名，对应 KbRetriever.name()
+      strategy: ${JOTANG_RAG_STRATEGY:dense}
+      top-k: ${JOTANG_RAG_TOP_K:4}
+      threshold: ${JOTANG_RAG_THRESHOLD:0.5}
