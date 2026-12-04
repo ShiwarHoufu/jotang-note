@@ -6,8 +6,11 @@ Java 侧用真实对话链路按策略导出样本，Python 侧用 RAGAS 打分�
 
 IDEA Run Configuration 的 Active profiles 填 `local,eval`，工作目录保持 `jotang-ai-app`。
 `EvalRunner` 会遍历评测模式 × 已注册的检索策略（`jotang.ai.eval.strategies` 留空即全部），
-每个组合逐题调用 `ChatService.answerForEval`（空历史、不限流、不落库、temperature 0），
-输出 `eval/out/<模式>-<策略>/run.jsonl` 后进程退出。
+每个组合内并发调用 `ChatService.answerForEval`（空历史、不限流、不落库、temperature 0），
+输出 `eval/out/<模式>-<策略>/run.jsonl` 后进程退出。文件仍按题目原顺序写，方便 diff。
+
+并发数由 `jotang.ai.eval.concurrency` 控制（环境变量 `JOTANG_EVAL_CONCURRENCY`，默认 4）。
+DeepSeek 侧超过 4 并发容易排队超时，失败题会计入汇总并让退出码非零。
 
 | 模式 | 含义 |
 |---|---|
@@ -40,7 +43,7 @@ Copy-Item .env.example .env
 # 编辑 .env，填入 DEEPSEEK_KEY、SILICONFLOW_KEY
 
 # 每个（模式, 策略）组合跑一次打分
-.\.venv\Scripts\python.exe run_eval.py --input out\tool-dense\run.jsonl
+.\.venv\Scripts\python.exe run_eval.py --input out\forced-dense-k4-t0.5\run.jsonl
 
 # 汇总所有已打分的结果
 .\.venv\Scripts\python.exe compare.py

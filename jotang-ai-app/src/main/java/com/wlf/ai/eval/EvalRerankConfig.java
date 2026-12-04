@@ -24,15 +24,15 @@ public class EvalRerankConfig {
         return new SiliconFlowReranker(baseUrl, apiKey, model);
     }
 
-    /** 和实验组共用同一个候选池，但不重排，只按向量分数取前 4。 */
+
     @Bean
-    public KbRetriever denseK4LowThreshold(KbVectorStore store) {
-        return new DenseKbRetriever("dense-k4-t0.3", store, 4, 0.3);
+    public KbRetriever dense(KbVectorStore store) {
+        return new DenseKbRetriever("dense-k4-t0.5", store, 4, 0.5);
     }
 
     @Bean
-    public KbRetriever denseK20Rerank(KbVectorStore store, Reranker reranker) {
-        KbRetriever recall = new DenseKbRetriever("dense-k20-t0.3-recall", store, 20, 0.3);
-        return new RerankKbRetriever("dense-k20-t0.3-rerank-bge-k4", recall, reranker, 4);
+    public KbRetriever denseRerank(KbVectorStore store, Reranker reranker) {
+        KbRetriever recall = new DenseKbRetriever("dense-k15-t0.5-recall", store, 15, 0.5);
+        return new RerankKbRetriever("dense-k15-t0.5-rerank-bge-k4", recall, reranker, 4);
     }
 }

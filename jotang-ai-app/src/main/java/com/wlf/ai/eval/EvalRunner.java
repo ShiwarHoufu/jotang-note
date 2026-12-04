@@ -25,6 +25,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /** 评测数据导出：按检索策略逐题作答，产出 RAGAS 输入 JSONL。 */
 @Slf4j
@@ -44,6 +49,8 @@ public class EvalRunner implements ApplicationRunner {
     /** 留空表示跑全部已注册策略 */
     private final List<String> strategyNames;
     private final List<EvalMode> modes;
+    /** 单个（模式, 策略）组合内同时进行的题数 */
+    private final int concurrency;
 
     public EvalRunner(ChatService chatService,
                       KbRetrieverRegistry retrievers,
@@ -51,8 +58,9 @@ public class EvalRunner implements ApplicationRunner {
                       ConfigurableApplicationContext context,
                       @Value("${jotang.ai.eval.questions:../eval/questions.jsonl}") String questionsPath,
                       @Value("${jotang.ai.eval.output-dir:../eval/out}") String outputDir,
-                      @Value("${jotang.ai.eval.strategies:}") String strategies,
-                      @Value("${jotang.ai.eval.modes:forced}") String modes) {
+                      @Value("${jotang.ai.eval.strategies}") String strategies,
+                      @Value("${jotang.ai.eval.modes}") String modes,
+                      @Value("${jotang.ai.eval.concurrency}") int concurrency) {
         this.chatService = chatService;
         this.retrievers = retrievers;
         this.objectMapper = objectMapper;
@@ -69,6 +77,7 @@ public class EvalRunner implements ApplicationRunner {
                         .distinct()
                         .toList();
         this.modes = parseModes(modes);
+        this.concurrency = Math.max(1, concurrency);
     }
 
     @Override
@@ -77,10 +86,11 @@ public class EvalRunner implements ApplicationRunner {
         List<KbRetriever> selected = strategyNames.isEmpty()
                 ? retrievers.all()
                 : strategyNames.stream().map(retrievers::byName).toList();
-        log.info("评测输入 {}，模式 {}，策略 {}，输出目录 {}",
+        log.info("评测输入 {}，模式 {}，策略 {}，并发 {}，输出目录 {}",
                 questionsPath,
                 modes,
                 selected.stream().map(KbRetriever::name).toList(),
+                concurrency,
                 outputDir.toAbsolutePath());
 
         int failed = 0;
@@ -94,38 +104,72 @@ public class EvalRunner implements ApplicationRunner {
         System.exit(SpringApplication.exit(context, () -> exitCode));
     }
 
-    /** 单个（模式, 策略）组合逐题作答；结果写到 {@code <输出目录>/<模式>-<策略>/run.jsonl}。 */
+    /**
+     * 单个（模式, 策略）组合并发逐题作答；结果按题目原顺序写到
+     * {@code <输出目录>/<模式>-<策略>/run.jsonl}。
+     */
     private int runCase(EvalMode mode, KbRetriever retriever, List<EvalQuestion> questions) throws IOException {
         String label = labelOf(mode, retriever);
         Path outputPath = outputDir.resolve(label).resolve("run.jsonl");
         Files.createDirectories(outputPath.getParent());
 
-        int succeeded = 0;
-        int failed = 0;
-        try (BufferedWriter writer = Files.newBufferedWriter(outputPath, StandardCharsets.UTF_8)) {
-            for (int i = 0; i < questions.size(); i++) {
+        int size = questions.size();
+        AtomicReferenceArray<String> rows = new AtomicReferenceArray<>(size);
+        AtomicInteger completed = new AtomicInteger();
+        AtomicInteger failed = new AtomicInteger();
+        Semaphore permits = new Semaphore(concurrency);
+
+        // close() 会等所有题跑完
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (int i = 0; i < size; i++) {
+                int index = i;
                 EvalQuestion question = questions.get(i);
-                try {
-                    ChatService.EvalAnswer answer =
-                            chatService.answerForEval(EVAL_USER_ID, question.question(), retriever, mode);
-                    writer.write(objectMapper.writeValueAsString(new RagasRow(
-                            question.question(),
-                            answer.contexts().stream().map(hit -> hit.text()).toList(),
-                            answer.answer(),
-                            question.reference())));
-                    writer.newLine();
-                    succeeded++;
-                    log.info("{} 进度 {}/{}：{}", label, i + 1, questions.size(), question.id());
-                } catch (RuntimeException e) {
-                    failed++;
-                    log.error("{} 评测失败：id={}，question=[{}]", label, question.id(), question.question(), e);
+                acquire(permits, label);
+                executor.submit(() -> {
+                    try {
+                        ChatService.EvalAnswer answer =
+                                chatService.answerForEval(EVAL_USER_ID, question.question(), retriever, mode);
+                        rows.set(index, objectMapper.writeValueAsString(new RagasRow(
+                                question.question(),
+                                answer.contexts().stream().map(hit -> hit.text()).toList(),
+                                answer.answer(),
+                                question.reference())));
+                    } catch (RuntimeException e) {
+                        failed.incrementAndGet();
+                        log.error("{} 评测失败：id={}，question=[{}]", label, question.id(), question.question(), e);
+                    } finally {
+                        permits.release();
+                        log.info("{} 进度 {}/{}：{}", label, completed.incrementAndGet(), size, question.id());
+                    }
+                });
+            }
+        }
+
+        int succeeded = 0;
+        try (BufferedWriter writer = Files.newBufferedWriter(outputPath, StandardCharsets.UTF_8)) {
+            for (int i = 0; i < size; i++) {
+                String row = rows.get(i);
+                if (row == null) {
+                    continue;
                 }
+                writer.write(row);
+                writer.newLine();
+                succeeded++;
             }
         }
 
         log.info("{} 完成：共 {} 题，成功 {}，失败 {}；输出 {}",
-                label, questions.size(), succeeded, failed, outputPath.toAbsolutePath());
-        return failed;
+                label, size, succeeded, failed.get(), outputPath.toAbsolutePath());
+        return failed.get();
+    }
+
+    private static void acquire(Semaphore permits, String label) throws IOException {
+        try {
+            permits.acquire();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException(label + " 评测被中断", e);
+        }
     }
 
     private static List<EvalMode> parseModes(String raw) {
