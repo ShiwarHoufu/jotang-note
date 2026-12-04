@@ -16,9 +16,11 @@ jotang:
       # 每个（模式, 策略）写到 <output-dir>/<模式>-<策略名>/run.jsonl
       output-dir: ../eval/out
       # 留空跑全部已注册策略；逗号分隔可只跑其中几个
-      strategies: ${JOTANG_EVAL_STRATEGIES:}
+      strategies: ${JOTANG_EVAL_STRATEGIES:dense-k15-t0.5-rerank-bge-k4}
       # forced：直接用问题检索一次；tool：模型自主调用检索工具
       modes: ${JOTANG_EVAL_MODES:forced}
+      # 单个（模式, 策略）组合内并发跑题；DeepSeek 超过 4 并发容易排队超时
+      concurrency: ${JOTANG_EVAL_CONCURRENCY:4}
     rag:
       rerank:
         base-url: ${JOTANG_RERANK_BASE_URL:https://api.siliconflow.cn/v1}

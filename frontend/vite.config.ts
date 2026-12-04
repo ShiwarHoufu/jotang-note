@@ -12,7 +12,7 @@ export default defineConfig({
     },
   },
   server: {
-    // 与 jotang.mail.reset-link-base 的默认值保持一致（《概要设计》§6.6）
+    // 与 jotang.mail.reset-link-base 的默认值保持一致
     port: 5173,
     proxy: {
       // 开发期把 /api 转给本机网关，前端代码里一律写相对路径
